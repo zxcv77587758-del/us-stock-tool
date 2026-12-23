@@ -1,0 +1,127 @@
+name: 更新網站
+
+on:
+  schedule:
+    - cron: '11,41 * * * *'   # 備援：平常由 relay.yml 每 30 分鐘叫一次
+  workflow_dispatch:
+    inputs:
+      relay:
+        description: 接力用的，手動執行不用勾
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths: ['index.html', 'job.enc', 'unpack.mjs', 'lock.json', 'manifest.json', 'icon-*.png', '.github/workflows/us.yml']
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+  actions: write
+
+jobs:
+  check:
+    name: 有沒有新資料
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      go: ${{ steps.c.outputs.go }}
+    steps:
+      - name: 接力斷掉的話重新開始
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          n=$(gh run list -w relay.yml -L 20 --json status --jq '[.[] | select(.status != "completed")] | length') || exit 0
+          echo "正在等的接力：$n"
+          if [ "$n" = 0 ]; then gh workflow run relay.yml --ref main || echo "叫不起接力，下次再試"; fi
+      - name: 鑰匙的快取太久沒用會被清掉，每次都讀一下
+        uses: actions/cache/restore@v4
+        with:
+          path: .jobkey
+          key: jobkey-none
+          restore-keys: jobkey-
+      - id: c
+        env:
+          AUTO: ${{ github.event_name == 'schedule' || inputs.relay }}   # 自動的才需要先看有沒有新資料
+        run: |
+          cat > c.mjs <<'EOS'
+          import fs from 'node:fs';
+          const E = process.env, [owner, name] = E.GITHUB_REPOSITORY.split('/');
+          const get = async (u, f) => f ? JSON.parse(fs.readFileSync(f, 'utf8')) : await (await fetch(u, { signal: AbortSignal.timeout(30000) })).json();
+          let why = '', s = null, src = '';
+          if (E.AUTO !== 'true') why = '手動執行或更新程式';
+          else {
+            try { s = await get(`https://${owner}.github.io/${name}/status.json?t=${Date.now()}`, E.LIVE); } catch (e) {}
+            try {
+              const o = {}; for (const x of await get('https://huggingface.co/api/datasets/defeatbeta/yahoo-finance-data/tree/main/data/US', E.SPEC)) o[x.path.split('/').pop()] = (x.lfs || {}).oid || x.oid;
+              src = ['stock_prices', 'stock_split_events', 'stock_dividend_events'].map(n => o[n + '.parquet'].slice(0, 10)).join('-');
+            } catch (e) { console.log('::warning::資料來源讀不到：' + e.message); }
+            if (!s) why = '讀不到上次的紀錄';
+            else if (s.rev !== E.GITHUB_SHA) why = '程式有新版';
+            else if (src && src !== s.src) why = '股價有更新：' + src;
+          }
+          console.log(`網站上的資料 ${s && s.date}（${s && s.src}）｜來源 ${src}｜${why || '沒有新資料，結束'}`);
+          if (E.GITHUB_OUTPUT) fs.appendFileSync(E.GITHUB_OUTPUT, `go=${why ? 'true' : 'false'}\n`);
+          EOS
+          node c.mjs
+  run:
+    name: 計算並發布
+    needs: check
+    if: needs.check.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    concurrency:
+      group: us
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy2.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 排程的鑰匙
+        uses: actions/cache/restore@v4
+        with:
+          path: .jobkey
+          key: jobkey-none
+          restore-keys: jobkey-
+      - name: 解開排程要用的程式
+        id: unpack
+        run: node unpack.mjs
+      - name: 存下新產生的鑰匙
+        if: always() && steps.unpack.outputs.newkey == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .jobkey
+          key: jobkey-${{ github.run_id }}
+      - name: 抓日線
+        run: pip install -q duckdb && python job/extract.py
+      - name: 計算
+        env:
+          TRIGGER: ${{ inputs.relay && 'relay' || github.event_name }}
+        run: node --max-old-space-size=6000 job/us.mjs
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deploy
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+      - name: 發布沒成功就等一下，再試一次
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 30
+      - id: deploy2
+        if: steps.deploy.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+      - name: 太久沒更新程式時留一筆紀錄，避免 GitHub 停掉排程
+        if: github.event_name == 'schedule' || inputs.relay
+        run: |
+          if [ $(( $(date +%s) - $(git log -1 --format=%ct) )) -gt $(( 25 * 86400 )) ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit --allow-empty -m "保持排程運作" && git push || echo "push failed"
+          fi

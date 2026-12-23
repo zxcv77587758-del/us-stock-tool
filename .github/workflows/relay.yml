@@ -1,0 +1,41 @@
+name: 每 30 分鐘接力
+
+# GitHub 自己的排程常常晚好幾個小時，所以改成接力：
+# 等 30 分鐘 → 叫下一棒 → 叫「更新網站」看一次有沒有新資料。
+# 等待時間設在 Settings → Environments → wait-30m（Wait timer 30 分鐘），等的時候不佔用主機。
+# 接力萬一斷掉，us.yml 的排程會重新開始。要停掉：在 Actions 頁把這個 workflow 停用（Disable workflow）。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  next:
+    name: 等 30 分鐘再檢查
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: wait-30m
+      deployment: false
+    steps:
+      - name: 叫下一棒，再檢查一次
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # 等待時間沒有生效的話就停下來，不要一直連續跑
+          t=
+          for i in 1 2 3; do t=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID" --jq .created_at) && break; sleep 10; done
+          if [ -z "$t" ]; then echo "::error::查不到這一棒是幾點開始等的，先停下來"; exit 1; fi
+          age=$(( $(date +%s) - $(date -d "$t" +%s) ))
+          echo "這一棒等了 $(( age / 60 )) 分鐘"
+          if [ "$age" -lt 1200 ]; then echo "::error::只等了 $age 秒，wait-30m 的等待時間沒有生效，先停下來"; exit 1; fi
+          # 有兩條接力同時在跑的話，留新的那條
+          n=$(gh run list -w relay.yml -L 20 --json number,status --jq "[.[] | select(.status != \"completed\" and .number > $GITHUB_RUN_NUMBER)] | length" || echo 0)
+          if [ "$n" -gt 0 ]; then echo "已經有另一棒在等，這一棒到這裡結束"; exit 0; fi
+          ok=
+          for i in 1 2 3 4 5; do gh workflow run relay.yml --ref main && ok=1 && break; sleep 20; done
+          for i in 1 2 3; do gh workflow run us.yml --ref main -f relay=true && break; sleep 10; done
+          if [ -z "$ok" ]; then echo "::error::叫不到下一棒"; exit 1; fi

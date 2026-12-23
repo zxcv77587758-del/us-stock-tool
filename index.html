@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" content="#12305c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="美股選股">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<title>美股選股</title>
+<style>
+:root{color-scheme:dark;--bg:#12305c;--panel:#fff;--ink:#f3f7fd;--mute:#a9bddb;--line:#2b4b7c;--acc:#f3f7fd;--err:#ffb3bf}
+@media(prefers-color-scheme:dark){:root{--bg:#0a1a31}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:24px;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,"Noto Sans TC",sans-serif}
+form{width:min(360px,100%);display:grid;gap:12px;text-align:center}
+h1{margin:0;font-size:30px;line-height:1.15}p{margin:0;color:var(--mute)}
+input[type=password]{width:100%;font:inherit;font-size:20px;padding:12px 14px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:#12233c;text-align:center;letter-spacing:.15em}
+button{font:inherit;font-size:18px;font-weight:700;padding:12px;border:0;border-radius:10px;background:var(--acc);color:#12305c;cursor:pointer}button:disabled{opacity:.6}
+label{display:flex;gap:8px;justify-content:center;align-items:center;color:var(--mute)}
+#e{color:var(--err);font-weight:700;min-height:1.5em}
+:focus-visible{outline:3px solid #ffb27a;outline-offset:2px}
+</style>
+</head>
+<body>
+<form id="f" autocomplete="on"><h1 id="t">美股選股</h1><p id="m">載入中…</p>
+<input type="password" id="p" autocomplete="current-password" placeholder="密碼" aria-label="密碼" hidden>
+<label id="w" hidden><input type="checkbox" id="r" checked> 記住這台裝置</label>
+<button id="g" hidden>進入</button><div id="e" role="alert"></div></form>
+<noscript>請開啟 JavaScript。</noscript>
+<script>
+(()=>{
+const $=i=>document.getElementById(i),S=crypto.subtle,un=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0)),to=u=>btoa(String.fromCharCode(...u)),G={name:'RSA-OAEP',hash:'SHA-256'};
+const get=async f=>{let r;try{r=await fetch(f,{cache:'no-store'})}catch(e){throw new Error('連不上網站，檢查網路後再試一次。')}if(!r.ok)throw new Error(r.status===404?'網站正在準備，過幾分鐘再試一次。':`網站回應 ${r.status}，過幾分鐘再試一次。`);return r};
+let L,priv;
+async function key(raw){const k=await S.importKey('raw',raw,'AES-GCM',false,['decrypt']);priv=await S.importKey('pkcs8',await S.decrypt({name:'AES-GCM',iv:un(L.iv)},k,un(L.wk)),G,false,['decrypt'])}
+async function enter(raw){
+  const b=new Uint8Array(await(await get('us.enc')).arrayBuffer()),n=new DataView(b.buffer).getUint16(4);
+  const k=await S.importKey('raw',await S.decrypt({name:'RSA-OAEP'},priv,b.slice(6,6+n)),'AES-GCM',false,['decrypt']),z=await S.decrypt({name:'AES-GCM',iv:b.slice(6+n,18+n)},k,b.slice(18+n));
+  const h=await new Response(new Blob([z]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+  window.__LK={s:L.salt,k:to(raw)};document.open();document.write(h);document.close();
+}
+const saved=()=>{for(const x of [localStorage,sessionStorage])try{const m=JSON.parse(x.getItem('dbg_lock')||'null');if(m&&m.s===L.salt)return un(m.k)}catch(e){}return null};
+function ask(){$('m').textContent='請輸入密碼';$('p').hidden=$('w').hidden=$('g').hidden=false;$('g').textContent='進入';$('p').focus()}
+function retry(e){$('m').textContent=e.message||String(e);$('p').hidden=$('w').hidden=true;$('g').hidden=false;$('g').disabled=false;$('g').textContent='再試一次'}
+async function start(){
+  $('m').textContent='載入中…';$('g').hidden=true;$('e').textContent='';
+  try{L=L||await(await get('lock.json')).json();const raw=saved();if(raw){let ok=true;try{await key(raw)}catch(e){ok=false}if(ok)return await enter(raw)}ask()}catch(e){retry(e)}
+}
+$('f').addEventListener('submit',async ev=>{ev.preventDefault();if($('p').hidden)return start();if(!$('p').value)return;
+  $('g').disabled=true;$('g').textContent='解鎖中…';$('e').textContent='';let raw;
+  try{const b=await S.importKey('raw',new TextEncoder().encode($('p').value),'PBKDF2',false,['deriveBits']);raw=new Uint8Array(await S.deriveBits({name:'PBKDF2',salt:un(L.salt),iterations:L.iter,hash:'SHA-256'},b,256));await key(raw)}
+  catch(e){$('e').textContent='密碼不對，請再試一次';$('g').disabled=false;$('g').textContent='進入';$('p').select();return}
+  const m=JSON.stringify({s:L.salt,k:to(raw)});try{localStorage.removeItem('dbg_lock');sessionStorage.removeItem('dbg_lock')}catch(e){}try{($('r').checked?localStorage:sessionStorage).setItem('dbg_lock',m)}catch(e){}
+  try{await enter(raw)}catch(e){retry(e)}
+});
+start();
+})();
+</script>
+</body>
+</html>
